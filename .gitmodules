@@ -1,3 +1,6 @@
 [submodule "pegasus"]
 	path = pegasus
 	url = git@github.com:sparcians/pegasus
+[submodule "spike"]
+	path = spike
+	url = git@github.com:riscv-software-src/riscv-isa-sim
