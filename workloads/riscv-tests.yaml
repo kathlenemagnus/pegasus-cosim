@@ -1,0 +1,143 @@
+# Testlist for the riscv-tests ISA suite (workloads/riscv-tests/isa)
+#
+# Run with:
+#   scripts/run_cosim_tests.py workloads/riscv-tests.yaml
+#
+# Format
+# ------
+# defaults: settings for every test
+# groups:   tests found with a glob (elfs). Each test is named after its ELF file.
+# tests:    single tests. An entry whose name matches a test from a group changes
+#           that test's settings; an entry with an elf adds a new test.
+#
+# Settings (any level):
+#   isa              ISA string for both models
+#   isa_extensions   Extensions appended to isa, e.g. [zbc] -> <isa>_zbc  (accumulates)
+#   ignore           run_cosim --ignore entries, e.g. [csr:mtinst]       (accumulates)
+#   pegasus_params   Pegasus -p parameters                                (merged)
+#   ilimit           Step limit (0: none)
+#   timeout          Seconds before the test is killed
+#   args             Workload arguments
+#   expect           Status the test is known to end with (e.g. MISMATCH); a test that
+#                    ends that way is reported as expected rather than failed
+#   note             Free text shown in the report
+#
+# Paths are relative to this file.
+
+defaults:
+  # Pegasus's default ISA plus Smrnmi: the riscv-tests startup code writes mnstatus,
+  # which Pegasus allows without Smrnmi in the ISA but Spike does not.
+  isa: rv64imafdcbv_zicsr_zifencei_smrnmi
+  # Pegasus writes these hypervisor CSRs on every trap even without the H extension;
+  # Spike does not have them. (Enabling H in both models leads to other differences.)
+  ignore: [csr:mtinst, csr:mtval2]
+  ilimit: 2000000
+  timeout: 120
+
+groups:
+  ##############################################################################
+  # RV64 (p: physical memory, v: virtual memory)
+
+  - name: rv64ui
+    elfs: riscv-tests/isa/rv64ui-[pv]-*
+  - name: rv64um
+    elfs: riscv-tests/isa/rv64um-[pv]-*
+  - name: rv64ua
+    elfs: riscv-tests/isa/rv64ua-[pv]-*
+  - name: rv64uc
+    elfs: riscv-tests/isa/rv64uc-[pv]-*
+  - name: rv64uf
+    elfs: riscv-tests/isa/rv64uf-[pv]-*
+  - name: rv64ud
+    elfs: riscv-tests/isa/rv64ud-[pv]-*
+  - name: rv64uzfh
+    elfs: riscv-tests/isa/rv64uzfh-[pv]-*
+    isa_extensions: [zfh]
+  - name: rv64uzba
+    elfs: riscv-tests/isa/rv64uzba-[pv]-*
+  - name: rv64uzbb
+    elfs: riscv-tests/isa/rv64uzbb-[pv]-*
+  - name: rv64uzbs
+    elfs: riscv-tests/isa/rv64uzbs-[pv]-*
+  - name: rv64uzbc
+    elfs: riscv-tests/isa/rv64uzbc-[pv]-*
+    isa_extensions: [zbc]
+  - name: rv64uzbkb
+    elfs: riscv-tests/isa/rv64uzbkb-[pv]-*
+    isa_extensions: [zbkb]
+  - name: rv64uzbkx
+    elfs: riscv-tests/isa/rv64uzbkx-[pv]-*
+    isa_extensions: [zbkx]
+  - name: rv64uziccid
+    elfs: riscv-tests/isa/rv64uziccid-[pv]-*
+    note: Run without Ziccid in the ISA string, which Pegasus does not recognize
+  - name: rv64mi
+    elfs: riscv-tests/isa/rv64mi-p-*
+  - name: rv64si
+    elfs: riscv-tests/isa/rv64si-p-*
+  - name: rv64mzicbo
+    elfs: riscv-tests/isa/rv64mzicbo-p-*
+    isa_extensions: [zicboz]
+  - name: rv64ssvnapot
+    elfs: riscv-tests/isa/rv64ssvnapot-p-*
+    isa_extensions: [svnapot]
+
+  ##############################################################################
+  # RV32
+
+  - name: rv32ui
+    elfs: riscv-tests/isa/rv32ui-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32um
+    elfs: riscv-tests/isa/rv32um-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32ua
+    elfs: riscv-tests/isa/rv32ua-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32uc
+    elfs: riscv-tests/isa/rv32uc-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32uf
+    elfs: riscv-tests/isa/rv32uf-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32ud
+    elfs: riscv-tests/isa/rv32ud-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32uzfh
+    elfs: riscv-tests/isa/rv32uzfh-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+    isa_extensions: [zfh]
+  - name: rv32uzba
+    elfs: riscv-tests/isa/rv32uzba-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32uzbb
+    elfs: riscv-tests/isa/rv32uzbb-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32uzbs
+    elfs: riscv-tests/isa/rv32uzbs-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32uzbc
+    elfs: riscv-tests/isa/rv32uzbc-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+    isa_extensions: [zbc]
+  - name: rv32uzbkb
+    elfs: riscv-tests/isa/rv32uzbkb-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+    isa_extensions: [zbkb]
+  - name: rv32uzbkx
+    elfs: riscv-tests/isa/rv32uzbkx-[pv]-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+    isa_extensions: [zbkx]
+  - name: rv32mi
+    elfs: riscv-tests/isa/rv32mi-p-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+  - name: rv32si
+    elfs: riscv-tests/isa/rv32si-p-*
+    isa: rv32imafdcbv_zicsr_zifencei_smrnmi
+
+tests:
+  # The counter tests need Zicntr
+  - name: rv64mi-p-zicntr
+    isa_extensions: [zicntr]
+  - name: rv32mi-p-zicntr
+    isa_extensions: [zicntr]
