@@ -1,0 +1,5 @@
+build/
+workloads/riscv-tests/
+workloads/tenstorrent-tests/
+cosim-runs/
+*.swp
