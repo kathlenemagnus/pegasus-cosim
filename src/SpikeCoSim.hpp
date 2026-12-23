@@ -1,9 +1,11 @@
 #pragma once
 
 #include "cosim/CoSimApi.hpp"
+#include "cosim/Event.hpp"
 
 #include <cinttypes>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,77 +24,23 @@ namespace cosim
     using pegasus::CoreId;
     using pegasus::HartId;
     using pegasus::Opcode;
-    using pegasus::OpcodeSize;
     using pegasus::PrivMode;
     using pegasus::RegId;
-
-    /**
-     * \struct SpikeEvent
-     *
-     * \brief Result of executing one instruction on Spike
-     *
-     * pegasus::cosim::Event can only be filled in by Pegasus classes, and
-     * pegasus::cosim::EventAccessor can only read events from Pegasus's event
-     * pipeline. Until the CoSim API is separated from Pegasus, SpikeCoSim
-     * records its events with this struct.
-     */
-    struct SpikeEvent
-    {
-        struct RegWrite
-        {
-            // Spike register key: (register index << 4) | register type, where
-            // the type is 0 = int, 1 = fp, 2 = vector, 3 = vector hint, 4 = CSR
-            uint64_t key = 0;
-            // Register name, e.g. "x5", "f3", "v2" or "mstatus"
-            std::string name;
-            // 128-bit value (FP registers use both halves)
-            uint64_t value[2] = {0, 0};
-        };
-
-        struct MemAccess
-        {
-            Addr vaddr = 0;
-            uint64_t value = 0;
-            uint8_t size = 0;
-        };
-
-        uint64_t euid = 0;
-        CoreId core_id = 0;
-        HartId hart_id = 0;
-
-        Addr pc = 0;
-        Addr next_pc = 0;
-        Opcode opcode = 0;
-        OpcodeSize opcode_size = 0;
-        bool opcode_valid = false;
-        std::string disassembly;
-
-        // XLEN the instruction executed with (32 or 64)
-        uint32_t xlen = 64;
-
-        uint64_t priv = 0;
-        uint64_t next_priv = 0;
-
-        // Trap taken on this step. Detected when the instruction did not retire (minstret
-        // did not advance) and Spike wrote mcause, scause or vscause.
-        bool trapped = false;
-        bool trap_interrupt = false;
-        uint64_t trap_code = 0; // Cause without the interrupt bit
-
-        std::vector<RegWrite> reg_writes;
-        std::vector<MemAccess> mem_reads;
-        std::vector<MemAccess> mem_writes;
-
-        // Set on the event whose tohost write ended the workload
-        std::optional<int> workload_exit_code;
-    };
-
-    std::ostream & operator<<(std::ostream & os, const SpikeEvent & event);
 
     /**
      * \class SpikeCoSim
      *
      * \brief Spike implementation of the Pegasus CoSim API
+     *
+     * step() returns an EventAccessor that holds a pegasus::cosim::Event built with
+     * pegasus::cosim::EventBuilder from Spike's commit log. Compared with Pegasus's events:
+     * - Opcode and disassembly are not set when the instruction fetch faulted.
+     * - A trap sets the exception type (FAULT, SYSTEM_CALL or INTERRUPT) and the cause without
+     *   the interrupt bit. The previous exception code is not set.
+     * - Register writes have no previous value. Vector register writes have no value: Spike's
+     *   commit log only records which vector register was written.
+     * - Memory accesses are all INSTRUCTION accesses with a virtual address. Spike's commit log
+     *   has no physical address, so the paddr is set to SpikeCoSim::UNKNOWN_PADDR.
      *
      * Implemented so far: the constructor, step(), commit() and isSimulationFinished().
      * All other API methods throw std::logic_error.
@@ -115,14 +63,17 @@ namespace cosim
 
         ~SpikeCoSim() noexcept;
 
+        /// Physical address of the memory accesses in Spike's events (not logged by Spike)
+        static constexpr Addr UNKNOWN_PADDR = std::numeric_limits<Addr>::max();
+
         // Not part of the CoSim API; mirrors PegasusCoSim::finish()
         void finish();
 
         /// Workload exit code, once the workload has written its exit code to tohost
         std::optional<int> getWorkloadExitCode() const { return workload_exit_code_; }
 
-        /// Get the Spike record for an event returned by step() that has not been committed
-        const SpikeEvent & getSpikeEvent(const pegasus::cosim::EventAccessor & event) const;
+        /// Current XLEN of a hart (32 or 64)
+        uint32_t getXlen(CoreId core_id, HartId hart_id) const;
 
         /// HTIF tohost address of the workload, if it has one
         std::optional<Addr> getTohostAddr() const;
@@ -201,8 +152,9 @@ namespace cosim
         size_t getHartIndex_(CoreId core_id, HartId hart_id) const;
         processor_t* getHart_(CoreId core_id, HartId hart_id) const;
 
-        // Handle a pending HTIF tohost command (workload exit, console output)
-        void serviceHost_(SpikeEvent & event);
+        // Handle a pending HTIF tohost command (workload exit, console output) after the
+        // instruction at pc. Returns the workload's exit code if it exited.
+        std::optional<int> serviceHost_(Addr pc);
 
         // Spike configuration. cfg_t points at isa_ and priv_, and sim_t points at cfg_, so
         // these are declared (and destroyed after) sim_.
@@ -223,7 +175,7 @@ namespace cosim
         std::vector<uint64_t> next_euid_;
 
         // Stepped events that have not been committed, for each hart
-        std::vector<std::deque<SpikeEvent>> events_;
+        std::vector<std::deque<std::shared_ptr<const pegasus::cosim::Event>>> events_;
 
         // Set when the workload exits through tohost (shared by all harts)
         std::optional<int> workload_exit_code_;

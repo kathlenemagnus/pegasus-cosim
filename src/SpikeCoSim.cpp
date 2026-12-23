@@ -1,5 +1,9 @@
 #include "SpikeCoSim.hpp"
 
+// Pegasus headers before Spike's: Spike's encoding.h defines macros (e.g. CSR names) that
+// could clash with names in Pegasus's headers
+#include "cosim/EventBuilder.hpp"
+
 #include "riscv/cfg.h"
 #include "riscv/disasm.h"
 #include "riscv/encoding.h"
@@ -9,7 +13,6 @@
 
 #include <array>
 #include <csignal>
-#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <optional>
@@ -20,20 +23,55 @@ namespace cosim
 {
     namespace
     {
+        using pegasus::cosim::EventAccessor;
+        using pegasus::cosim::EventBuilder;
+
+        // Spike's commit-log register types (the low 4 bits of a log_reg_write key)
+        enum SpikeRegType : uint64_t
+        {
+            SPIKE_REG_INT = 0,
+            SPIKE_REG_FP = 1,
+            SPIKE_REG_VEC = 2,
+            SPIKE_REG_VSTATUS = 3, // vstatus changed (key 3 only)
+            SPIKE_REG_CSR = 4,
+        };
+
+        // Spike's privilege encoding (prv) is the same as Pegasus's PrivMode
+        PrivMode toPrivMode(reg_t prv)
+        {
+            return (prv < pegasus::N_PRIV_MODES) ? static_cast<PrivMode>(prv) : PrivMode::INVALID;
+        }
+
+        pegasus::ExcpType exceptionType(bool interrupt, uint64_t code)
+        {
+            if (interrupt)
+            {
+                return pegasus::ExcpType::INTERRUPT;
+            }
+            switch (code)
+            {
+                case CAUSE_USER_ECALL:
+                case CAUSE_SUPERVISOR_ECALL:
+                case CAUSE_VIRTUAL_SUPERVISOR_ECALL:
+                case CAUSE_MACHINE_ECALL:
+                    return pegasus::ExcpType::SYSTEM_CALL;
+            }
+            return pegasus::ExcpType::FAULT;
+        }
+
         // Register name for a Spike commit-log register key
         std::string regName(uint64_t key)
         {
             const uint64_t index = key >> 4;
             switch (key & 0xf)
             {
-                case 0:
+                case SPIKE_REG_INT:
                     return "x" + std::to_string(index);
-                case 1:
+                case SPIKE_REG_FP:
                     return "f" + std::to_string(index);
-                case 2:
-                case 3:
+                case SPIKE_REG_VEC:
                     return "v" + std::to_string(index);
-                case 4:
+                case SPIKE_REG_CSR:
                 {
                     const std::string name = csr_name(static_cast<int>(index));
                     if (name != "unknown-csr")
@@ -68,20 +106,6 @@ namespace cosim
             return mems;
         }
     } // namespace
-
-    std::ostream & operator<<(std::ostream & os, const SpikeEvent & event)
-    {
-        const auto flags = os.flags();
-        os << "euid: " << std::dec << event.euid << " PC: " << std::setw(16) << std::setfill('0')
-           << std::hex << event.pc << " " << event.disassembly << " (" << std::setw(8)
-           << std::setfill('0') << std::hex << event.opcode << ")";
-        if (event.workload_exit_code)
-        {
-            os << " exit code " << std::dec << *event.workload_exit_code;
-        }
-        os.flags(flags);
-        return os;
-    }
 
     SpikeCoSim::SpikeCoSim(const std::vector<std::vector<std::string>> & workload,
                            const std::string & isa, const std::string & priv, size_t num_harts,
@@ -191,21 +215,12 @@ namespace cosim
         return sim_->get_core(getHartIndex_(core_id, hart_id));
     }
 
-    const SpikeEvent & SpikeCoSim::getSpikeEvent(const pegasus::cosim::EventAccessor & event) const
+    uint32_t SpikeCoSim::getXlen(CoreId core_id, HartId hart_id) const
     {
-        const auto & events = events_.at(getHartIndex_(event.getCoreId(), event.getHartId()));
-        for (auto it = events.rbegin(); it != events.rend(); ++it)
-        {
-            if (it->euid == event.getEuid())
-            {
-                return *it;
-            }
-        }
-        throw std::out_of_range("SpikeCoSim has no event with euid " +
-                                std::to_string(event.getEuid()));
+        return static_cast<uint32_t>(getHart_(core_id, hart_id)->get_xlen());
     }
 
-    void SpikeCoSim::serviceHost_(SpikeEvent & event)
+    std::optional<int> SpikeCoSim::serviceHost_(Addr pc)
     {
         // One pass of the tohost handling in htif_t::run(). Spike's device list and
         // syscall proxy are private to htif_t, so only the commands bare-metal tests
@@ -213,14 +228,14 @@ namespace cosim
         const auto tohost_addr = sim_->get_tohost_addr();
         if (tohost_addr == 0)
         {
-            return;
+            return std::nullopt;
         }
 
         memif_t & mem = sim_->memif();
         const uint64_t tohost = sim_->from_target(mem.read_uint64(tohost_addr));
         if (tohost == 0)
         {
-            return;
+            return std::nullopt;
         }
         mem.write_uint64(tohost_addr, sim_->to_target(uint64_t(0)));
 
@@ -232,21 +247,21 @@ namespace cosim
         {
             // Same as syscall_t::handle_syscall(): the exit code is payload >> 1
             sim_->htif_exit(static_cast<int>(payload));
-            workload_exit_code_ = sim_->exit_code();
-            event.workload_exit_code = workload_exit_code_;
+            return sim_->exit_code();
         }
         else if (device == 1 && cmd == 1)
         {
             // Console write (bcd_t::handle_write)
             std::cout.put(static_cast<char>(payload & 0xff));
             std::cout.flush();
+            return std::nullopt;
         }
         else
         {
             std::ostringstream msg;
             msg << "SpikeCoSim does not support HTIF command 0x" << std::hex << tohost
                 << " (device " << std::dec << unsigned(device) << ", command " << unsigned(cmd)
-                << ") at PC 0x" << std::hex << event.pc;
+                << ") at PC 0x" << std::hex << pc;
             throw std::runtime_error(msg.str());
         }
     }
@@ -261,29 +276,24 @@ namespace cosim
 
         processor_t* hart = sim_->get_core(hart_idx);
         state_t* state = hart->get_state();
+        const uint32_t xlen = static_cast<uint32_t>(hart->get_xlen());
 
-        SpikeEvent event;
-        event.euid = next_euid_[hart_idx]++;
-        event.core_id = core_id;
-        event.hart_id = hart_id;
+        EventBuilder event(next_euid_[hart_idx]++, core_id, hart_id);
+
         // Spike keeps RV32 addresses sign-extended. Record them zero-extended to XLEN,
         // like Pegasus.
-        const uint64_t addr_mask = (hart->get_xlen() == 32) ? 0xffffffffull : ~0ull;
-
-        event.pc = state->pc & addr_mask;
-        event.xlen = hart->get_xlen();
-        event.priv = state->prv;
+        const uint64_t addr_mask = (xlen == 32) ? 0xffffffffull : ~0ull;
+        const Addr pc = state->pc & addr_mask;
+        const PrivMode priv = toPrivMode(state->prv);
         const reg_t minstret_before = state->minstret->read();
 
         // Fetch the opcode before executing it. A fetch that faults is left for step() to
-        // turn into a trap.
+        // turn into a trap, and the event gets no opcode.
         try
         {
             insn_t insn = hart->get_mmu()->load_insn(state->pc).insn;
-            event.opcode = static_cast<Opcode>(insn.bits());
-            event.opcode_size = ((insn.bits() & 0x3) == 0x3) ? 4 : 2;
-            event.opcode_valid = true;
-            event.disassembly = hart->get_disassembler()->disassemble(insn);
+            event.setOpcode(static_cast<Opcode>(insn.bits()), ((insn.bits() & 0x3) == 0x3) ? 4 : 2)
+                .setDisassembly(hart->get_disassembler()->disassemble(insn));
         }
         catch (...)
         {
@@ -291,25 +301,41 @@ namespace cosim
 
         hart->step(1);
 
-        event.next_pc = state->pc & addr_mask;
-        event.next_priv = state->prv;
+        event.setPc(pc, state->pc & addr_mask).setPrivilegeMode(priv, toPrivMode(state->prv));
 
         bool cause_written = false;
         uint64_t cause = 0;
         for (const auto & [key, value] : state->log_reg_write)
         {
-            SpikeEvent::RegWrite reg_write;
-            reg_write.key = key;
-            reg_write.name = regName(key);
-            reg_write.value[0] = value.v[0];
-            reg_write.value[1] = value.v[1];
-            event.reg_writes.emplace_back(reg_write);
-
-            if (key == ((CSR_MCAUSE << 4) | 4) || key == ((CSR_SCAUSE << 4) | 4) ||
-                key == ((CSR_VSCAUSE << 4) | 4))
+            const uint32_t index = static_cast<uint32_t>(key >> 4);
+            const std::string name = regName(key);
+            switch (key & 0xf)
             {
-                cause_written = true;
-                cause = value.v[0];
+                case SPIKE_REG_INT:
+                    event.addRegisterWrite({pegasus::RegType::INTEGER, index, name},
+                                           pegasus::convertToByteVector(value.v[0]), {});
+                    break;
+                case SPIKE_REG_FP:
+                    // 64 bits: Pegasus's FP registers are 64 bits (no Q extension)
+                    event.addRegisterWrite({pegasus::RegType::FLOATING_POINT, index, name},
+                                           pegasus::convertToByteVector(value.v[0]), {});
+                    break;
+                case SPIKE_REG_VEC:
+                    // Spike logs which vector register was written, not its value
+                    event.addRegisterWrite({pegasus::RegType::VECTOR, index, name}, {}, {});
+                    break;
+                case SPIKE_REG_CSR:
+                    event.addRegisterWrite({pegasus::RegType::CSR, index, name},
+                                           pegasus::convertToByteVector(value.v[0]), {});
+                    if (index == CSR_MCAUSE || index == CSR_SCAUSE || index == CSR_VSCAUSE)
+                    {
+                        cause_written = true;
+                        cause = value.v[0];
+                    }
+                    break;
+                default:
+                    // SPIKE_REG_VSTATUS: vstatus is also logged as a CSR write
+                    break;
             }
         }
 
@@ -318,28 +344,33 @@ namespace cosim
         // like a trap.)
         if (cause_written && state->minstret->read() == minstret_before)
         {
-            const uint64_t interrupt_bit = uint64_t(1) << (event.xlen - 1);
-            event.trapped = true;
-            event.trap_interrupt = (cause & interrupt_bit) != 0;
-            event.trap_code = cause & (interrupt_bit - 1);
+            const uint64_t interrupt_bit = uint64_t(1) << (xlen - 1);
+            const bool interrupt = (cause & interrupt_bit) != 0;
+            const uint64_t code = cause & (interrupt_bit - 1);
+            event.setException(exceptionType(interrupt, code), code);
         }
+
         for (const auto & [vaddr, value, size] : state->log_mem_read)
         {
-            event.mem_reads.push_back({vaddr & addr_mask, value, size});
+            event.addMemoryRead(pegasus::MemAccessSource::INSTRUCTION, UNKNOWN_PADDR,
+                                vaddr & addr_mask, size, value);
         }
         for (const auto & [vaddr, value, size] : state->log_mem_write)
         {
-            event.mem_writes.push_back({vaddr & addr_mask, value, size});
+            event.addMemoryWrite(pegasus::MemAccessSource::INSTRUCTION, UNKNOWN_PADDR,
+                                 vaddr & addr_mask, size, value);
         }
 
-        serviceHost_(event);
+        if (const auto exit_code = serviceHost_(pc))
+        {
+            workload_exit_code_ = exit_code;
+            event.setWorkloadExitCode(*exit_code);
+        }
 
-        events_[hart_idx].emplace_back(std::move(event));
+        events_[hart_idx].push_back(event.build());
 
-        // The accessor carries the event's ID, core and hart. It has no Pegasus event
-        // pipeline, so it must not be dereferenced: use getSpikeEvent() instead.
-        return pegasus::cosim::EventAccessor(events_[hart_idx].back().euid, core_id, hart_id,
-                                             nullptr);
+        // The accessor shares ownership of the event, so it stays valid after commit()
+        return EventAccessor(events_[hart_idx].back());
     }
 
     pegasus::cosim::EventAccessor SpikeCoSim::step(CoreId core_id, HartId hart_id,
@@ -363,13 +394,13 @@ namespace cosim
     {
         // Commit the event and all older events
         auto & events = events_.at(getHartIndex_(event.getCoreId(), event.getHartId()));
-        if (events.empty() || events.front().euid > event.getEuid() ||
-            events.back().euid < event.getEuid())
+        if (events.empty() || events.front()->getEuid() > event.getEuid() ||
+            events.back()->getEuid() < event.getEuid())
         {
             throw std::logic_error("SpikeCoSim::commit: event " + std::to_string(event.getEuid()) +
                                    " is not uncommitted");
         }
-        while (!events.empty() && events.front().euid <= event.getEuid())
+        while (!events.empty() && events.front()->getEuid() <= event.getEuid())
         {
             events.pop_front();
         }

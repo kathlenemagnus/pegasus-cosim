@@ -1,6 +1,5 @@
 #pragma once
 
-#include "SpikeCoSim.hpp"
 #include "cosim/Event.hpp"
 
 #include <functional>
@@ -80,6 +79,10 @@ namespace cosim
         CsrReader spike_csr;
         const IgnoreList* ignore = nullptr;
 
+        // XLEN of the step (32 or 64). Integer register and CSR values are compared at XLEN
+        // (Spike sign-extends RV32 values to 64 bits).
+        uint32_t xlen = 64;
+
         // HTIF tohost address. Pegasus records the value of a write here after its HTIF
         // device has cleared it, so the value is not compared (the exit codes are).
         std::optional<pegasus::Addr> tohost_addr;
@@ -89,10 +92,11 @@ namespace cosim
      * \brief Compare the Pegasus and Spike events for one step
      * \return The first difference, or nothing if the events match
      *
-     * Vector registers are not compared. Pegasus does not record whether a trap was an
-     * interrupt, so only trap cause numbers are compared.
+     * Both events are pegasus::cosim::Events: Spike's are built by SpikeCoSim with
+     * pegasus::cosim::EventBuilder. Vector registers are not compared. Pegasus does not record
+     * whether a trap was an interrupt, so only trap cause numbers are compared.
      */
     std::optional<Mismatch> compareEvents(const pegasus::cosim::Event & pegasus_event,
-                                          const SpikeEvent & spike_event,
+                                          const pegasus::cosim::Event & spike_event,
                                           const CompareContext & context);
 } // namespace cosim

@@ -25,6 +25,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -251,6 +252,19 @@ namespace
         uint64_t step = 0;
         ModelStep pegasus;
         ModelStep spike;
+
+        static ModelStep fromEvent(const pegasus::cosim::Event & event)
+        {
+            ModelStep model_step;
+            model_step.pc = event.getPc();
+            model_step.next_pc = event.getNextPc();
+            if (event.getOpcode() != std::numeric_limits<pegasus::Opcode>::max())
+            {
+                model_step.opcode = event.getOpcode();
+            }
+            model_step.disassembly = event.getDisassemblyStr();
+            return model_step;
+        }
     };
 
     json::object toJson(const StepRecord::ModelStep & model_step)
@@ -591,24 +605,13 @@ int main(int argc, char** argv)
             pegasus::cosim::EventAccessor event = callModel(
                 Status::PEGASUS_ERROR, "Pegasus", [&] { return pegasus_cosim->step(core_id, hart_id); });
             const pegasus::cosim::Event & pegasus_event = *event.get();
-            record.pegasus.pc = pegasus_event.getPc();
-            record.pegasus.next_pc = pegasus_event.getNextPc();
-            if (pegasus_event.getOpcode() != std::numeric_limits<pegasus::Opcode>::max())
-            {
-                record.pegasus.opcode = pegasus_event.getOpcode();
-            }
-            record.pegasus.disassembly = pegasus_event.getDisassemblyStr();
+            record.pegasus = StepRecord::fromEvent(pegasus_event);
 
+            // Spike's accessor holds its event, so the event stays valid after commit()
             pegasus::cosim::EventAccessor spike_accessor = callModel(
                 Status::SPIKE_ERROR, "Spike", [&] { return spike_cosim->step(core_id, hart_id); });
-            const cosim::SpikeEvent & spike_event = spike_cosim->getSpikeEvent(spike_accessor);
-            record.spike.pc = spike_event.pc;
-            record.spike.next_pc = spike_event.next_pc;
-            if (spike_event.opcode_valid)
-            {
-                record.spike.opcode = spike_event.opcode;
-            }
-            record.spike.disassembly = spike_event.disassembly;
+            const pegasus::cosim::Event & spike_event = *spike_accessor.get();
+            record.spike = StepRecord::fromEvent(spike_event);
 
             result.history.push_back(std::move(record));
             if (result.history.size() > HISTORY_LENGTH)
@@ -616,6 +619,7 @@ int main(int argc, char** argv)
                 result.history.pop_front();
             }
 
+            compare_context.xlen = spike_cosim->getXlen(core_id, hart_id);
             result.mismatch = cosim::compareEvents(pegasus_event, spike_event, compare_context);
 
             callModel(Status::PEGASUS_ERROR, "Pegasus", [&] { pegasus_cosim->commit(event); });
